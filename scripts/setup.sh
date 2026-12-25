@@ -204,9 +204,11 @@ done
 #   XDG_CONFIG_HOME -> distrobox.config
 #   XDG_CACHE_HOME  -> distrobox.cache
 # This keeps Podman's database and config away from an older runner Podman's database.
+# uruntime enables portable mode purely by the existence of these directories; no
+# marker files or initialization are needed.
 for kind in home share config cache; do
-    if ! "$APPIMAGE" "--appimage-portable-$kind" >/dev/null; then
-        die "Failed to initialize portable directory '$INSTALL_DIR/distrobox.$kind'"
+    if ! mkdir -p -- "$INSTALL_DIR/distrobox.$kind"; then
+        die "Failed to create portable directory '$INSTALL_DIR/distrobox.$kind'"
     fi
     [ -d "$INSTALL_DIR/distrobox.$kind" ] || die "Failed to create portable directory '$INSTALL_DIR/distrobox.$kind'"
 done

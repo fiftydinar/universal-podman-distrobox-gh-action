@@ -158,7 +158,7 @@ That is why both `distrobox` and the `podman` symlink share the same `distrobox.
 
 ### Portable state and isolation
 
-The action runs `distrobox --appimage-portable-home/share/config/cache`, which creates these directories beside the real AppImage:
+The action creates these directories beside the real AppImage with `mkdir -p`:
 
 ```text
 <install-dir>/distrobox.home     # HOME
@@ -167,7 +167,9 @@ The action runs `distrobox --appimage-portable-home/share/config/cache`, which c
 <install-dir>/distrobox.cache    # XDG_CACHE_HOME
 ```
 
-uruntime sets those environment variables automatically on every invocation, so Podman's `GraphRoot` is:
+No marker files or `--appimage-portable-*` calls are needed: uruntime enables a portable
+directory whenever it exists next to the real AppImage. On every invocation, uruntime
+sets those environment variables automatically, so Podman's `GraphRoot` is:
 
 ```text
 <install-dir>/distrobox.share/containers/storage
