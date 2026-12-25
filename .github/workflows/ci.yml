@@ -44,11 +44,14 @@ jobs:
       - name: Set up universal Podman + Distrobox
         id: setup
         uses: ./
+        with:
+          sudo-symlink: true
 
       - name: Verify PATH, symlinks, portable directories, versions and AppArmor
         env:
           INSTALL_DIR_OUT: ${{ steps.setup.outputs.install-dir }}
           APPIMAGE_OUT: ${{ steps.setup.outputs.appimage }}
+          SUDO_SYMLINK_OUT: ${{ steps.setup.outputs.sudo-symlink }}
           RELEASE_TAG_OUT: ${{ steps.setup.outputs.release-tag }}
           PODMAN_VERSION_OUT: ${{ steps.setup.outputs.podman-version }}
           DISTROBOX_VERSION_OUT: ${{ steps.setup.outputs.distrobox-version }}
@@ -70,6 +73,10 @@ jobs:
           test "$(readlink "$install_dir/podman")" = "distrobox"
           test "$(readlink -f "$install_dir/podman")" = "$install_dir/distrobox"
           test "$(readlink -f "$install_dir/distrobox-enter")" = "$install_dir/distrobox"
+          test "$SUDO_SYMLINK_OUT" = "/usr/local/bin/podman"
+          test -L /usr/local/bin/podman
+          test "$(readlink /usr/local/bin/podman)" = "$install_dir/podman"
+          test "$(realpath /usr/local/bin/podman)" = "$install_dir/distrobox"
 
           test "$INSTALL_DIR_OUT" = "$install_dir"
           test "$APPIMAGE_OUT" = "$install_dir/distrobox"
@@ -101,6 +108,9 @@ jobs:
           test "$installed_podman" = "$PODMAN_VERSION_OUT"
           test "$(printf '%s\n%s\n' "$system_podman" "$installed_podman" | sort -V | tail -n 1)" = "$installed_podman"
           test "$(distrobox --version 2>/dev/null | awk '{print $NF}')" = "$DISTROBOX_VERSION_OUT"
+          sudo_podman="$(sudo -n podman --version 2>/dev/null | awk '{print $NF}')"
+          echo "sudo podman:        $sudo_podman"
+          test "$sudo_podman" = "$installed_podman"
 
           graphroot="$(podman info --format '{{.Store.GraphRoot}}')"
           echo "Podman GraphRoot:   $graphroot"
@@ -158,10 +168,13 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.first.outputs.release-tag }}
           PODMAN_VERSION: ${{ steps.first.outputs.podman-version }}
+          SUDO_SYMLINK_OUT: ${{ steps.first.outputs.sudo-symlink }}
         run: |
           set -euo pipefail
           custom="/opt/podman/distrobox-custom"
           test "$(command -v podman)" = "$custom/podman"
+          test -z "$SUDO_SYMLINK_OUT"
+          test ! -L /usr/local/bin/podman
           test "$(command -v distrobox)" = "$custom/distrobox"
           test -d "$custom/distrobox.home"
           test -d "$custom/distrobox.share"

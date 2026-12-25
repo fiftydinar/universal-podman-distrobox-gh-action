@@ -49,6 +49,7 @@ run_as_root() {
 INPUT_VERSION="${INPUT_VERSION:-latest}"
 INPUT_INSTALL_DIR="${INPUT_INSTALL_DIR:-/opt/podman-distrobox}"
 INPUT_APPARMOR_PROFILE="${INPUT_APPARMOR_PROFILE:-true}"
+INPUT_SUDO_SYMLINK="${INPUT_SUDO_SYMLINK:-false}"
 INPUT_APPIMAGE_URL="${INPUT_APPIMAGE_URL:-}"
 INPUT_SHA256="${INPUT_SHA256:-}"
 INPUT_GITHUB_TOKEN="${INPUT_GITHUB_TOKEN:-}"
@@ -57,6 +58,12 @@ if is_true "$INPUT_APPARMOR_PROFILE"; then
     APPARMOR_ENABLED=1
 else
     APPARMOR_ENABLED=0
+fi
+
+if is_true "$INPUT_SUDO_SYMLINK"; then
+    SUDO_SYMLINK_ENABLED=1
+else
+    SUDO_SYMLINK_ENABLED=0
 fi
 
 # --- Validate the install directory -------------------------------------------------
@@ -213,6 +220,29 @@ for kind in home share config cache; do
     [ -d "$INSTALL_DIR/distrobox.$kind" ] || die "Failed to create portable directory '$INSTALL_DIR/distrobox.$kind'"
 done
 
+# --- Optional /usr/local/bin symlink for sudo secure_path -----------------------------
+# sudo resets PATH to secure_path, which usually includes /usr/local/bin before the
+# runner PATH entries. Opt in when tools invoke `sudo podman` and expect the AppImage.
+SUDO_SYMLINK_PATH=""
+if [ "$SUDO_SYMLINK_ENABLED" = "1" ]; then
+    SUDO_SYMLINK_DEST="/usr/local/bin/podman"
+    if [ -e "$SUDO_SYMLINK_DEST" ] && [ ! -L "$SUDO_SYMLINK_DEST" ]; then
+        die "Refusing to replace existing non-symlink '$SUDO_SYMLINK_DEST'"
+    fi
+    if [ ! -d /usr/local/bin ]; then
+        run_as_root mkdir -p /usr/local/bin || die "Cannot create /usr/local/bin (need root or passwordless sudo)"
+    fi
+    if ! ln -sfn "$INSTALL_DIR/podman" "$SUDO_SYMLINK_DEST" 2>/dev/null; then
+        run_as_root ln -sfn "$INSTALL_DIR/podman" "$SUDO_SYMLINK_DEST" || die "Failed to create sudo symlink '$SUDO_SYMLINK_DEST' -> '$INSTALL_DIR/podman'"
+    fi
+    [ -L "$SUDO_SYMLINK_DEST" ] || die "'$SUDO_SYMLINK_DEST' is not a symlink after linking"
+    if [ "$(realpath -- "$SUDO_SYMLINK_DEST")" != "$APPIMAGE" ]; then
+        die "'$SUDO_SYMLINK_DEST' does not resolve to '$APPIMAGE'"
+    fi
+    SUDO_SYMLINK_PATH="$SUDO_SYMLINK_DEST"
+    log "Linked $SUDO_SYMLINK_DEST -> $INSTALL_DIR/podman for sudo"
+fi
+
 # --- AppArmor userns profile (Ubuntu 24.04+ restriction) -----------------------------
 APPARMOR_PROFILE_PATH=""
 APPARMOR_PROFILE_NAME=""
@@ -297,11 +327,15 @@ write_output "config" "$INSTALL_DIR/distrobox.config"
 write_output "cache" "$INSTALL_DIR/distrobox.cache"
 write_output "apparmor-profile" "$APPARMOR_PROFILE_PATH"
 write_output "apparmor-profile-name" "$APPARMOR_PROFILE_NAME"
+write_output "sudo-symlink" "$SUDO_SYMLINK_PATH"
 
 log "Installed distrobox $DISTROBOX_VERSION with bundled Podman $PODMAN_VERSION ($RELEASE_TAG)"
 log "AppImage: $APPIMAGE (sha256 $ACTUAL_SHA256)"
 log "Portable dirs: $INSTALL_DIR/distrobox.{home,share,config,cache}"
 if [ -n "$APPARMOR_PROFILE_PATH" ]; then
     log "AppArmor profile: $APPARMOR_PROFILE_PATH"
+fi
+if [ -n "$SUDO_SYMLINK_PATH" ]; then
+    log "sudo symlink: $SUDO_SYMLINK_PATH -> $INSTALL_DIR/podman"
 fi
 log "Added $INSTALL_DIR to PATH for subsequent steps"

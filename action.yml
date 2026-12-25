@@ -29,6 +29,13 @@ inputs:
       restricts unprivileged user namespaces.
     required: false
     default: "true"
+  sudo-symlink:
+    description: >-
+      Also create /usr/local/bin/podman -> <install-dir>/podman so commands run
+      through sudo (which resets PATH to secure_path) use the AppImage Podman.
+      Requires writing /usr/local/bin (uses passwordless sudo if needed).
+    required: false
+    default: "false"
   appimage-url:
     description: >-
       Optional direct URL to a distrobox-AppImage asset. Skips GitHub release lookup
@@ -87,6 +94,9 @@ outputs:
   apparmor-profile-name:
     description: Name of the loaded AppArmor profile, or empty when none was needed.
     value: ${{ steps.install.outputs.apparmor-profile-name }}
+  sudo-symlink:
+    description: Path of the /usr/local/bin/podman symlink, or empty when not requested.
+    value: ${{ steps.install.outputs.sudo-symlink }}
 
 runs:
   using: composite
@@ -98,6 +108,7 @@ runs:
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_INSTALL_DIR: ${{ inputs.install-dir }}
         INPUT_APPARMOR_PROFILE: ${{ inputs.apparmor-profile }}
+        INPUT_SUDO_SYMLINK: ${{ inputs.sudo-symlink }}
         INPUT_APPIMAGE_URL: ${{ inputs.appimage-url }}
         INPUT_SHA256: ${{ inputs.sha256 }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}

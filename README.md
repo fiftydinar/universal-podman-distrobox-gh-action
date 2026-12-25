@@ -7,7 +7,8 @@ Install the [`pkgforge-dev/distrobox-AppImage`](https://github.com/pkgforge-dev/
 - `podman` as a symlink to the same AppImage, plus `distrobox-*` helper symlinks;
 - isolated portable directories next to the AppImage (`distrobox.home`, `distrobox.share`, `distrobox.config`, `distrobox.cache`) so the AppImage never touches the runner's older Podman database in `$HOME/.local/share/containers`;
 - an AppArmor `userns` profile when the host restricts unprivileged user namespaces (Ubuntu 24.04+ with `kernel.apparmor_restrict_unprivileged_userns=1`), so rootless Podman and Distrobox work;
-- the install directory prepended to `PATH` via `GITHUB_PATH` for subsequent steps.
+- the install directory prepended to `PATH` via `GITHUB_PATH` for subsequent steps;
+- optional `/usr/local/bin/podman` symlink (`sudo-symlink: true`) so commands run through `sudo`, which uses `secure_path`, also use the AppImage Podman.
 
 ## Why use this action?
 
@@ -38,9 +39,13 @@ Reasons to use it in CI:
   AppArmor profile when needed.
 - **Works immediately in later steps** — `podman`, `distrobox`, and the `distrobox-*`
   helpers are on `PATH`; no wrapper scripts or manual environment variables are needed.
+- **Works with `sudo` too when needed** — set `sudo-symlink: true` and the action
+  exposes `podman` in `/usr/local/bin`, so tools that run `sudo --preserve-env podman`
+  still get the AppImage instead of the runner's old Podman when `sudo` resets `PATH`
+  to `secure_path`.
 - **Leaves system Podman untouched** — `/usr/bin/podman` and system packages are not
   modified; only `PATH` is prepended so the AppImage takes precedence for the rest of
-  the job.
+  the job (and, with `sudo-symlink: true`, a `/usr/local/bin/podman` symlink is added).
 - **x86_64 and aarch64** — the correct asset is selected automatically for both
   architectures.
 - **Pinnable and verifiable** — pin a version, exact release tag, direct URL, and
@@ -96,6 +101,15 @@ Pin a version or choose a different writable directory outside `$HOME`:
     install-dir: /opt/podman-distrobox  # absolute, writable, outside $HOME
 ```
 
+To make plain `sudo podman ...` resolve to the AppImage (for tools that invoke Podman
+through `sudo`), opt in to the `/usr/local/bin/podman` symlink:
+
+```yaml
+- uses: fiftydinar/universal-podman-distrobox-gh-action@v1
+  with:
+    sudo-symlink: true
+```
+
 To install from a mirror or custom build, pass `appimage-url` (and optionally `sha256`):
 
 ```yaml
@@ -112,6 +126,7 @@ To install from a mirror or custom build, pass `appimage-url` (and optionally `s
 | `version` | `latest` | Release to install: `latest`, a version prefix such as `2.0.0`, or an exact release tag. Ignored when `appimage-url` is set. |
 | `install-dir` | `/opt/podman-distrobox` | Absolute install directory outside `$HOME`. Created and chowned to the runner user if needed (uses passwordless `sudo` on GitHub-hosted runners). |
 | `apparmor-profile` | `true` | Install and load the AppArmor `userns` profile when `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is `1`. |
+| `sudo-symlink` | `false` | Also create `/usr/local/bin/podman -> <install-dir>/podman` so commands run through `sudo` (which uses `secure_path`) use the AppImage Podman. Uses passwordless `sudo` if `/usr/local/bin` is not writable by the runner user. |
 | `appimage-url` | `""` | Direct AppImage URL. Skips GitHub release lookup and ignores `version`. |
 | `sha256` | `""` | Optional expected SHA-256 of the AppImage. Checked before installation. |
 | `github-token` | `${{ github.token }}` | Token used for GitHub API release lookups to avoid rate limits. |
@@ -136,6 +151,7 @@ To install from a mirror or custom build, pass `appimage-url` (and optionally `s
 | `cache` | Portable `XDG_CACHE_HOME` (`<install-dir>/distrobox.cache`). |
 | `apparmor-profile` | Path of the loaded profile, or empty when no profile was needed. |
 | `apparmor-profile-name` | Name of the loaded profile, or empty when no profile was needed. |
+| `sudo-symlink` | Path of the created `/usr/local/bin/podman` symlink, or empty when `sudo-symlink` was not enabled. |
 
 ## How it works
 
@@ -196,11 +212,27 @@ and loads it with `apparmor_parser -r -W`. The profile name is derived from a ha
 
 Disable profile management with `apparmor-profile: false` only if you load an equivalent profile yourself or use a host/kernel that does not restrict unprivileged user namespaces.
 
+### Using the AppImage through `sudo`
+
+`sudo` ignores the inherited `PATH` and runs with `secure_path`, so commands such as
+`sudo --preserve-env podman ...` do not find `<install-dir>/podman` even after the
+action prepends `<install-dir>` to `PATH`. With `sudo-symlink: true`, the action creates:
+
+```text
+/usr/local/bin/podman -> <install-dir>/podman -> <install-dir>/distrobox
+```
+
+Because `/usr/local/bin` is in the default `secure_path`, `sudo podman` then invokes
+the same AppImage and uses the same portable directories. The action refuses to replace
+an existing non-symlink `/usr/local/bin/podman`. Without the option, no system path
+outside `<install-dir>` is touched and `sudo-symlink` is empty.
+
 ## Notes and caveats
 
 - `install-dir` must be absolute, writable by the runner user (after optional `sudo chown`), outside `$HOME`, and use only letters, digits, `.`, `_`, `-`, and `/`.
 - The install script is POSIX `sh` (works with `dash`) and runs on Ubuntu GitHub-hosted runners, where `/dev/fuse` is available and `sudo` is passwordless. On self-hosted runners without FUSE, uruntime falls back to extraction; without passwordless `sudo`, choose an `install-dir` the runner user can already write and either pre-load the AppArmor profile or set `apparmor-profile: false` on hosts where it is not needed.
 - Each job gets fresh runner state. On self-hosted runners, re-running the action replaces the AppImage atomically and keeps existing `distrobox.*` state directories.
+- With `sudo-symlink: true`, `/usr/local/bin/podman` points at the current `install-dir`. On self-hosted runners, re-running with a different `install-dir` repoints it; remove the symlink yourself if you later stop using the action.
 - The AppImage is downloaded from the selected GitHub release and checked for the ELF magic header; pass `sha256` if you need content pinning in addition to release tag/version pinning.
 - Use `permissions: contents: read` in the calling job if it only needs to consume the action. The default `github.token` is used only for public release lookups.
 
