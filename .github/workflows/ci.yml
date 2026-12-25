@@ -1,0 +1,187 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04      # system Podman 3.4.4, no AppArmor userns restriction
+          - os: ubuntu-24.04      # system Podman 4.9.3, AppArmor userns restriction active
+          - os: ubuntu-26.04      # system Podman 5.7.0, AppArmor userns restriction active
+          - os: ubuntu-24.04-arm  # aarch64 asset
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Inspect runner before setup
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          echo "OS: $PRETTY_NAME ($(uname -m))"
+          echo "System podman: $(command -v podman || true) $(/usr/bin/podman --version 2>/dev/null || true)"
+          echo "System distrobox: $(command -v distrobox || true)"
+          echo "AppArmor userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 'not present')"
+          echo "FUSE: $(ls -l /dev/fuse 2>/dev/null || echo 'not present')"
+
+      - name: Set up universal Podman + Distrobox
+        id: setup
+        uses: ./
+
+      - name: Verify PATH, symlinks, portable directories, versions and AppArmor
+        env:
+          INSTALL_DIR_OUT: ${{ steps.setup.outputs.install-dir }}
+          APPIMAGE_OUT: ${{ steps.setup.outputs.appimage }}
+          RELEASE_TAG_OUT: ${{ steps.setup.outputs.release-tag }}
+          PODMAN_VERSION_OUT: ${{ steps.setup.outputs.podman-version }}
+          DISTROBOX_VERSION_OUT: ${{ steps.setup.outputs.distrobox-version }}
+          HOME_OUT: ${{ steps.setup.outputs.home }}
+          SHARE_OUT: ${{ steps.setup.outputs.share }}
+          CONFIG_OUT: ${{ steps.setup.outputs.config }}
+          CACHE_OUT: ${{ steps.setup.outputs.cache }}
+          APPARMOR_PROFILE_OUT: ${{ steps.setup.outputs.apparmor-profile }}
+          APPARMOR_NAME_OUT: ${{ steps.setup.outputs.apparmor-profile-name }}
+        run: |
+          set -euo pipefail
+          install_dir="/opt/podman-distrobox"
+
+          echo "command -v podman:    $(command -v podman)"
+          echo "command -v distrobox: $(command -v distrobox)"
+          test "$(command -v podman)" = "$install_dir/podman"
+          test "$(command -v distrobox)" = "$install_dir/distrobox"
+          test -L "$install_dir/podman"
+          test "$(readlink "$install_dir/podman")" = "distrobox"
+          test "$(readlink -f "$install_dir/podman")" = "$install_dir/distrobox"
+          test "$(readlink -f "$install_dir/distrobox-enter")" = "$install_dir/distrobox"
+
+          test "$INSTALL_DIR_OUT" = "$install_dir"
+          test "$APPIMAGE_OUT" = "$install_dir/distrobox"
+          test "$HOME_OUT" = "$install_dir/distrobox.home"
+          test "$SHARE_OUT" = "$install_dir/distrobox.share"
+          test "$CONFIG_OUT" = "$install_dir/distrobox.config"
+          test "$CACHE_OUT" = "$install_dir/distrobox.cache"
+          for d in "$HOME_OUT" "$SHARE_OUT" "$CONFIG_OUT" "$CACHE_OUT"; do
+            test -d "$d"
+            test -w "$d"
+            echo "portable dir: $d"
+          done
+
+          python3 - <<'PY'
+          import os
+          install_dir = "/opt/podman-distrobox"
+          assert not os.path.realpath(install_dir).startswith(os.path.realpath(os.environ["HOME"]) + os.sep)
+          print("install dir is outside $HOME:", os.path.realpath(install_dir))
+          PY
+
+          echo "AppImage:           $APPIMAGE_OUT"
+          echo "Resolved tag:       $RELEASE_TAG_OUT"
+          echo "Podman version:     $(podman --version)"
+          echo "Distrobox version:  $(distrobox --version)"
+          installed_podman="$(podman --version 2>/dev/null | awk '{print $NF}')"
+          system_podman="$(/usr/bin/podman --version 2>/dev/null | awk '{print $NF}')"
+          echo "System podman:      $system_podman"
+          echo "AppImage podman:    $installed_podman"
+          test "$installed_podman" = "$PODMAN_VERSION_OUT"
+          test "$(printf '%s\n%s\n' "$system_podman" "$installed_podman" | sort -V | tail -n 1)" = "$installed_podman"
+          test "$(distrobox --version 2>/dev/null | awk '{print $NF}')" = "$DISTROBOX_VERSION_OUT"
+
+          graphroot="$(podman info --format '{{.Store.GraphRoot}}')"
+          echo "Podman GraphRoot:   $graphroot"
+          test "$graphroot" = "$install_dir/distrobox.share/containers/storage"
+          test -d "$install_dir/distrobox.share/containers/storage"
+
+          restrict="$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)"
+          echo "AppArmor restriction active: $restrict"
+          if [ "$restrict" = "1" ]; then
+            test -n "$APPARMOR_PROFILE_OUT"
+            test -n "$APPARMOR_NAME_OUT"
+            sudo test -f "$APPARMOR_PROFILE_OUT"
+            sudo cat "$APPARMOR_PROFILE_OUT"
+            sudo grep -q "^${APPARMOR_NAME_OUT} " /sys/kernel/security/apparmor/profiles
+            echo "Loaded AppArmor profile: $APPARMOR_NAME_OUT"
+          else
+            test -z "$APPARMOR_PROFILE_OUT"
+          fi
+
+      - name: Test rootless Podman container
+        run: |
+          set -euo pipefail
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = "true"
+          out="$(podman run --rm docker.io/library/alpine:3.22 echo podman-rootless-ok)"
+          echo "$out"
+          test "$out" = "podman-rootless-ok"
+          test "$(podman info --format '{{.Store.GraphRoot}}')" = "/opt/podman-distrobox/distrobox.share/containers/storage"
+
+      - name: Test Distrobox create, list, enter and remove
+        run: |
+          set -euo pipefail
+          distrobox create --name gh-ci --image docker.io/library/alpine:3.22 --yes --no-entry
+          distrobox list
+          out="$(distrobox enter --name gh-ci --no-tty -- echo distrobox-ok)"
+          echo "$out"
+          grep -q 'distrobox-ok' <<<"$out"
+          distrobox rm --force --yes gh-ci
+          test -d /opt/podman-distrobox/distrobox.share/containers/storage
+
+  pinned-and-custom-dir:
+    name: Pinned version, custom dir and re-run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned version into custom directory
+        id: first
+        uses: ./
+        with:
+          version: "2.0.0"
+          install-dir: /opt/podman/distrobox-custom
+
+      - name: Verify pinned install
+        env:
+          RELEASE_TAG: ${{ steps.first.outputs.release-tag }}
+          PODMAN_VERSION: ${{ steps.first.outputs.podman-version }}
+        run: |
+          set -euo pipefail
+          custom="/opt/podman/distrobox-custom"
+          test "$(command -v podman)" = "$custom/podman"
+          test "$(command -v distrobox)" = "$custom/distrobox"
+          test -d "$custom/distrobox.home"
+          test -d "$custom/distrobox.share"
+          test -d "$custom/distrobox.config"
+          test -d "$custom/distrobox.cache"
+          grep -q '^2\.0\.0@' <<<"$RELEASE_TAG"
+          test "$(podman --version 2>/dev/null | awk '{print $NF}')" = "$PODMAN_VERSION"
+          test "$(podman info --format '{{.Store.GraphRoot}}')" = "$custom/distrobox.share/containers/storage"
+          out="$(podman run --rm docker.io/library/alpine:3.22 echo custom-dir-ok)"
+          test "$out" = "custom-dir-ok"
+
+      - name: Re-run the action in the same directory
+        id: second
+        uses: ./
+        with:
+          version: "2.0.0"
+          install-dir: /opt/podman/distrobox-custom
+
+      - name: Verify idempotent re-run still works
+        run: |
+          set -euo pipefail
+          custom="/opt/podman/distrobox-custom"
+          test "$(command -v podman)" = "$custom/podman"
+          test "$(readlink -f "$custom/podman")" = "$custom/distrobox"
+          test -d "$custom/distrobox.share/containers/storage"
+          test "${{ steps.second.outputs.install-dir }}" = "$custom"
+          out="$(podman run --rm docker.io/library/alpine:3.22 echo rerun-ok)"
+          test "$out" = "rerun-ok"
+          test "$(podman info --format '{{.Store.GraphRoot}}')" = "$custom/distrobox.share/containers/storage"

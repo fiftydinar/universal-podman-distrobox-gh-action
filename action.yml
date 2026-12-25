@@ -1,0 +1,104 @@
+name: Universal Podman + Distrobox
+description: >-
+  Install the pkgforge-dev distrobox AppImage (with bundled Podman) into a writable
+  directory outside $HOME, put podman and distrobox first in PATH, create isolated
+  portable home/share/config/cache directories, and load the AppArmor userns profile
+  required on Ubuntu 24.04+.
+author: fiftydinar
+branding:
+  icon: package
+  color: orange
+
+inputs:
+  version:
+    description: >-
+      distrobox-AppImage release to install: "latest", a version such as "2.0.0",
+      or an exact release tag such as "2.0.0@2026-12-25_1798194395".
+      Ignored when appimage-url is set.
+    required: false
+    default: latest
+  install-dir:
+    description: >-
+      Absolute, writable installation directory outside $HOME. The AppImage, its
+      symlinks, and the portable directories live here.
+    required: false
+    default: /opt/podman-distrobox
+  apparmor-profile:
+    description: >-
+      Install and load an AppArmor userns profile for the AppImage when the host
+      restricts unprivileged user namespaces.
+    required: false
+    default: "true"
+  appimage-url:
+    description: >-
+      Optional direct URL to a distrobox-AppImage asset. Skips GitHub release lookup
+      and ignores "version". Useful for mirrors or custom builds.
+    required: false
+    default: ""
+  sha256:
+    description: Optional expected SHA-256 checksum of the AppImage.
+    required: false
+    default: ""
+  github-token:
+    description: Optional GitHub token used for release lookups to avoid API rate limits.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  install-dir:
+    description: Installation directory that is prepended to PATH.
+    value: ${{ steps.install.outputs.install-dir }}
+  appimage:
+    description: Path to the real AppImage file.
+    value: ${{ steps.install.outputs.appimage }}
+  path:
+    description: Directory prepended to PATH (same as install-dir).
+    value: ${{ steps.install.outputs.path }}
+  release-tag:
+    description: Resolved release tag, or "direct-url".
+    value: ${{ steps.install.outputs.release-tag }}
+  asset:
+    description: Downloaded asset filename.
+    value: ${{ steps.install.outputs.asset }}
+  sha256:
+    description: SHA-256 of the installed AppImage.
+    value: ${{ steps.install.outputs.sha256 }}
+  podman-version:
+    description: Version reported by the bundled Podman.
+    value: ${{ steps.install.outputs.podman-version }}
+  distrobox-version:
+    description: Version reported by the bundled Distrobox.
+    value: ${{ steps.install.outputs.distrobox-version }}
+  home:
+    description: Portable HOME directory (distrobox.home).
+    value: ${{ steps.install.outputs.home }}
+  share:
+    description: Portable XDG_DATA_HOME directory (distrobox.share).
+    value: ${{ steps.install.outputs.share }}
+  config:
+    description: Portable XDG_CONFIG_HOME directory (distrobox.config).
+    value: ${{ steps.install.outputs.config }}
+  cache:
+    description: Portable XDG_CACHE_HOME directory (distrobox.cache).
+    value: ${{ steps.install.outputs.cache }}
+  apparmor-profile:
+    description: Path of the loaded AppArmor profile, or empty when none was needed.
+    value: ${{ steps.install.outputs.apparmor-profile }}
+  apparmor-profile-name:
+    description: Name of the loaded AppArmor profile, or empty when none was needed.
+    value: ${{ steps.install.outputs.apparmor-profile-name }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install portable Podman and Distrobox
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_INSTALL_DIR: ${{ inputs.install-dir }}
+        INPUT_APPARMOR_PROFILE: ${{ inputs.apparmor-profile }}
+        INPUT_APPIMAGE_URL: ${{ inputs.appimage-url }}
+        INPUT_SHA256: ${{ inputs.sha256 }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/setup.sh"
