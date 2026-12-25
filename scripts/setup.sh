@@ -1,5 +1,8 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Install the pkgforge-dev distrobox AppImage (with bundled Podman) for GitHub Actions.
+#
+# POSIX sh implementation (works with dash). External tools used: curl, jq,
+# sha256sum, realpath, install, od, sed, awk, tr, cut, uname, mktemp.
 #
 # Layout of the install directory:
 #   <install-dir>/distrobox          real AppImage (this is the name uruntime keys on)
@@ -14,23 +17,22 @@
 # uses its name for the portable directories. Invoking the "podman" symlink still
 # reaches the bundled podman binary through ARGV0 and gets the same portable dirs.
 
-set -euo pipefail
+set -eu
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf '::error::%s\n' "$*" >&2; exit 1; }
 
 write_output() {
-    local key="$1" value="${2:-}"
     if [ -n "${GITHUB_OUTPUT:-}" ]; then
-        printf '%s=%s\n' "$key" "$value" >> "$GITHUB_OUTPUT"
+        printf '%s=%s\n' "$1" "${2:-}" >> "$GITHUB_OUTPUT"
     fi
 }
 
 is_true() {
-    case "${1,,}" in
+    case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) return 0 ;;
         0|false|no|off) return 1 ;;
-        *) die "Invalid boolean value: '$1' (expected true or false)" ;;
+        *) die "Invalid boolean value: '${1:-}' (expected true or false)" ;;
     esac
 }
 
@@ -88,21 +90,20 @@ esac
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/podman-distrobox.XXXXXX")"
 cleanup() { rm -rf -- "$TMP_DIR"; }
-trap cleanup EXIT
+trap cleanup 0
 
 api_get() {
-    local url="$1"
     if [ -n "$INPUT_GITHUB_TOKEN" ]; then
         curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer $INPUT_GITHUB_TOKEN" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            "$url"
+            "$1"
     else
         curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            "$url"
+            "$1"
     fi
 }
 
@@ -110,7 +111,7 @@ api_get() {
 if [ -n "$INPUT_APPIMAGE_URL" ]; then
     DOWNLOAD_URL="$INPUT_APPIMAGE_URL"
     RELEASE_TAG="direct-url"
-    ASSET_NAME="${DOWNLOAD_URL%%\?*}"
+    ASSET_NAME="$(printf '%s' "$DOWNLOAD_URL" | sed 's/[?#].*$//')"
     ASSET_NAME="${ASSET_NAME##*/}"
     [ -n "$ASSET_NAME" ] || ASSET_NAME="distrobox-anylinux-${ARCH}.AppImage"
     log "Using direct AppImage URL: $DOWNLOAD_URL"
@@ -153,7 +154,8 @@ if ! curl -fL --retry 5 --retry-delay 3 --connect-timeout 20 --retry-all-errors 
     die "Failed to download $DOWNLOAD_URL"
 fi
 [ -s "$DOWNLOADED" ] || die "Downloaded AppImage is empty"
-if [ "$(head -c 4 "$DOWNLOADED" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+ELF_MAGIC="$(head -c 4 "$DOWNLOADED" | od -An -tx1 | tr -d ' \n')"
+if [ "$ELF_MAGIC" != "7f454c46" ]; then
     die "Downloaded file is not an ELF executable (not an AppImage?)"
 fi
 
@@ -176,7 +178,9 @@ fi
 if [ ! -w "$INSTALL_DIR" ] || [ ! -x "$INSTALL_DIR" ]; then
     run_as_root chown -- "$(id -u):$(id -g)" "$INSTALL_DIR" || die "install-dir '$INSTALL_DIR' is not writable by $(id -un) and cannot be chowned"
 fi
-[ -w "$INSTALL_DIR" ] && [ -x "$INSTALL_DIR" ] || die "install-dir '$INSTALL_DIR' is not writable"
+if [ ! -w "$INSTALL_DIR" ] || [ ! -x "$INSTALL_DIR" ]; then
+    die "install-dir '$INSTALL_DIR' is not writable"
+fi
 
 # --- Install AppImage + symlinks -----------------------------------------------------
 install -m 0755 "$DOWNLOADED" "$INSTALL_DIR/.distrobox.new"
@@ -201,7 +205,9 @@ done
 #   XDG_CACHE_HOME  -> distrobox.cache
 # This keeps Podman's database and config away from an older runner Podman's database.
 for kind in home share config cache; do
-    "$APPIMAGE" "--appimage-portable-$kind" >/dev/null
+    if ! "$APPIMAGE" "--appimage-portable-$kind" >/dev/null; then
+        die "Failed to initialize portable directory '$INSTALL_DIR/distrobox.$kind'"
+    fi
     [ -d "$INSTALL_DIR/distrobox.$kind" ] || die "Failed to create portable directory '$INSTALL_DIR/distrobox.$kind'"
 done
 
@@ -210,13 +216,13 @@ APPARMOR_PROFILE_PATH=""
 APPARMOR_PROFILE_NAME=""
 
 setup_apparmor() {
-    local restrict_file="/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
-    local restrict_value="0"
+    APPARMOR_RESTRICT_FILE="/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+    APPARMOR_RESTRICT_VALUE="0"
 
-    if [ -r "$restrict_file" ]; then
-        restrict_value="$(cat "$restrict_file")"
+    if [ -r "$APPARMOR_RESTRICT_FILE" ]; then
+        APPARMOR_RESTRICT_VALUE="$(cat "$APPARMOR_RESTRICT_FILE")"
     fi
-    if [ "$restrict_value" != "1" ]; then
+    if [ "$APPARMOR_RESTRICT_VALUE" != "1" ]; then
         log "AppArmor unprivileged-userns restriction is not active; no profile needed"
         return 0
     fi
@@ -225,33 +231,34 @@ setup_apparmor() {
         return 0
     fi
 
-    command -v apparmor_parser >/dev/null 2>&1 || die "AppArmor restricts unprivileged user namespaces, but apparmor_parser is missing; install apparmor or set apparmor-profile: false"
-    if [ "$(id -u)" -ne 0 ]; then
-        command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null || die "Loading the AppArmor profile needs root (passwordless sudo is not available); set apparmor-profile: false to skip it"
+    if ! command -v apparmor_parser >/dev/null 2>&1; then
+        die "AppArmor restricts unprivileged user namespaces, but apparmor_parser is missing; install apparmor or set apparmor-profile: false"
+    fi
+    if ! run_as_root true; then
+        die "Loading the AppArmor profile needs root (passwordless sudo is not available); set apparmor-profile: false to skip it"
     fi
 
-    local dir_hash name profile_file staging
-    dir_hash="$(printf '%s' "$INSTALL_DIR" | sha256sum | cut -c1-10)"
-    name="universal-podman-distrobox-${dir_hash}"
-    profile_file="/etc/apparmor.d/${name}"
-    staging="$TMP_DIR/${name}.apparmor"
+    APPARMOR_DIR_HASH="$(printf '%s' "$INSTALL_DIR" | sha256sum | cut -c1-10)"
+    APPARMOR_NAME="universal-podman-distrobox-${APPARMOR_DIR_HASH}"
+    APPARMOR_PROFILE_FILE="/etc/apparmor.d/${APPARMOR_NAME}"
+    APPARMOR_STAGING="$TMP_DIR/${APPARMOR_NAME}.apparmor"
 
-    cat > "$staging" <<EOF
+    cat > "$APPARMOR_STAGING" <<EOF
 abi <abi/4.0>,
 include <tunables/global>
 
-profile ${name} "${APPIMAGE}" flags=(unconfined) {
+profile ${APPARMOR_NAME} "${APPIMAGE}" flags=(unconfined) {
   userns,
 }
 EOF
 
-    run_as_root install -m 0644 -o root -g root "$staging" "$profile_file" || die "Failed to install AppArmor profile '$profile_file'"
-    log "Loading AppArmor profile '$name' for $APPIMAGE"
-    if ! run_as_root apparmor_parser -r -W "$profile_file"; then
-        die "Failed to load AppArmor profile '$profile_file'"
+    run_as_root install -m 0644 -o root -g root "$APPARMOR_STAGING" "$APPARMOR_PROFILE_FILE" || die "Failed to install AppArmor profile '$APPARMOR_PROFILE_FILE'"
+    log "Loading AppArmor profile '$APPARMOR_NAME' for $APPIMAGE"
+    if ! run_as_root apparmor_parser -r -W "$APPARMOR_PROFILE_FILE"; then
+        die "Failed to load AppArmor profile '$APPARMOR_PROFILE_FILE'"
     fi
-    APPARMOR_PROFILE_PATH="$profile_file"
-    APPARMOR_PROFILE_NAME="$name"
+    APPARMOR_PROFILE_PATH="$APPARMOR_PROFILE_FILE"
+    APPARMOR_PROFILE_NAME="$APPARMOR_NAME"
 }
 
 setup_apparmor
@@ -263,8 +270,12 @@ PODMAN_VERSION_RAW="$("$INSTALL_DIR/podman" --version 2>/dev/null | tail -n 1)"
 DISTROBOX_VERSION_RAW="$("$INSTALL_DIR/distrobox" --version 2>/dev/null | tail -n 1)"
 PODMAN_VERSION="${PODMAN_VERSION_RAW##* }"
 DISTROBOX_VERSION="${DISTROBOX_VERSION_RAW##* }"
-[[ "$PODMAN_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || die "Could not determine bundled Podman version from '$PODMAN_VERSION_RAW'"
-[[ "$DISTROBOX_VERSION" =~ ^[0-9]+\.[0-9]+ ]] || die "Could not determine bundled Distrobox version from '$DISTROBOX_VERSION_RAW'"
+if ! printf '%s\n' "$PODMAN_VERSION" | grep -Eq '^[0-9]+\.[0-9]+'; then
+    die "Could not determine bundled Podman version from '$PODMAN_VERSION_RAW'"
+fi
+if ! printf '%s\n' "$DISTROBOX_VERSION" | grep -Eq '^[0-9]+\.[0-9]+'; then
+    die "Could not determine bundled Distrobox version from '$DISTROBOX_VERSION_RAW'"
+fi
 
 if [ -n "${GITHUB_PATH:-}" ]; then
     printf '%s\n' "$INSTALL_DIR" >> "$GITHUB_PATH"

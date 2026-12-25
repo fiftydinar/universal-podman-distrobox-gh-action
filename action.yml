@@ -93,7 +93,7 @@ runs:
   steps:
     - name: Install portable Podman and Distrobox
       id: install
-      shell: bash
+      shell: sh
       env:
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_INSTALL_DIR: ${{ inputs.install-dir }}
@@ -101,4 +101,4 @@ runs:
         INPUT_APPIMAGE_URL: ${{ inputs.appimage-url }}
         INPUT_SHA256: ${{ inputs.sha256 }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
-      run: bash "$GITHUB_ACTION_PATH/scripts/setup.sh"
+      run: sh "$GITHUB_ACTION_PATH/scripts/setup.sh"

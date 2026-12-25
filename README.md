@@ -154,17 +154,18 @@ Disable profile management with `apparmor-profile: false` only if you load an eq
 ## Notes and caveats
 
 - `install-dir` must be absolute, writable by the runner user (after optional `sudo chown`), outside `$HOME`, and use only letters, digits, `.`, `_`, `-`, and `/`.
-- The action has been verified on GitHub-hosted Ubuntu runners, where `/dev/fuse` is available and `sudo` is passwordless. On self-hosted runners without FUSE, uruntime falls back to extraction; without passwordless `sudo`, choose an `install-dir` the runner user can already write and either pre-load the AppArmor profile or set `apparmor-profile: false` on hosts where it is not needed.
+- The install script is POSIX `sh` (works with `dash`) and runs on Ubuntu GitHub-hosted runners, where `/dev/fuse` is available and `sudo` is passwordless. On self-hosted runners without FUSE, uruntime falls back to extraction; without passwordless `sudo`, choose an `install-dir` the runner user can already write and either pre-load the AppArmor profile or set `apparmor-profile: false` on hosts where it is not needed.
 - Each job gets fresh runner state. On self-hosted runners, re-running the action replaces the AppImage atomically and keeps existing `distrobox.*` state directories.
 - The AppImage is downloaded from the selected GitHub release and checked for the ELF magic header; pass `sha256` if you need content pinning in addition to release tag/version pinning.
 - Use `permissions: contents: read` in the calling job if it only needs to consume the action. The default `github.token` is used only for public release lookups.
 
 ## Development
 
-The composite action is defined in [`action.yml`](action.yml) and implemented in [`scripts/setup.sh`](scripts/setup.sh). CI is in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+The composite action is defined in [`action.yml`](action.yml) and implemented in [`scripts/setup.sh`](scripts/setup.sh), which is POSIX `sh` (tested with `dash`; it does not require Bash). CI is in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ```bash
-bash -n scripts/setup.sh
+sh -n scripts/setup.sh
+dash -n scripts/setup.sh
 ```
 
 ## License
