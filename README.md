@@ -9,6 +9,49 @@ Install the [`pkgforge-dev/distrobox-AppImage`](https://github.com/pkgforge-dev/
 - an AppArmor `userns` profile when the host restricts unprivileged user namespaces (Ubuntu 24.04+ with `kernel.apparmor_restrict_unprivileged_userns=1`), so rootless Podman and Distrobox work;
 - the install directory prepended to `PATH` via `GITHUB_PATH` for subsequent steps.
 
+## Why use this action?
+
+GitHub-hosted Ubuntu runners ship an old Podman and no Distrobox. At the time of
+writing, this action installs **Distrobox 2.0.0 with bundled Podman 6.2.1**, while the
+runner images provide Podman 3.4.4 (Ubuntu 22.04), 4.9.3 (Ubuntu 24.04), or 5.7.0
+(Ubuntu 26.04), and no `distrobox` command at all.
+
+Reasons to use it in CI:
+
+- **Latest upstream Distrobox and Podman** — the action resolves the newest
+  `pkgforge-dev/distrobox-AppImage` release automatically (or installs a version/tag
+  you pin), so you are not limited by the outdated Podman packages in the runner image
+  and get a current Distrobox that is not preinstalled.
+- **One self-contained artifact, no apt installs** — no `apt-get`, no third-party
+  repositories, no build step. The AppImage bundles both Podman and Distrobox, which
+  makes setup faster and less brittle than installing and upgrading them separately.
+- **Consistent versions across runner images** — every job gets the same Podman and
+  Distrobox regardless of whether it runs on Ubuntu 22.04, 24.04, 26.04, or arm64.
+- **Rootless Podman works on Ubuntu 24.04+ out of the box** — the action installs the
+  required AppArmor `userns` profile, avoiding the usual
+  `userns_create` / `Operation not permitted` failure when creating rootless containers.
+- **Isolated from the runner's Podman** — portable `distrobox.*` directories keep
+  Podman's database, config, and cache away from `$HOME/.local/share/containers`, so
+  the action does not corrupt or depend on the older preinstalled Podman's state.
+- **Rootless by default** — no Docker or Podman daemon to start, and containers run as
+  the runner user. `sudo` is used only to prepare the install directory and load the
+  AppArmor profile when needed.
+- **Works immediately in later steps** — `podman`, `distrobox`, and the `distrobox-*`
+  helpers are on `PATH`; no wrapper scripts or manual environment variables are needed.
+- **Leaves system Podman untouched** — `/usr/bin/podman` and system packages are not
+  modified; only `PATH` is prepended so the AppImage takes precedence for the rest of
+  the job.
+- **x86_64 and aarch64** — the correct asset is selected automatically for both
+  architectures.
+- **Pinnable and verifiable** — pin a version, exact release tag, direct URL, and
+  optional SHA-256 checksum when reproducible installs matter.
+- **Idempotent and state-preserving** — re-running the action replaces the AppImage
+  atomically and keeps existing `distrobox.*` state directories, which is useful on
+  self-hosted runners or cached workspaces.
+- **Practical for CI workloads** — test packages or builds across multiple
+  distributions with `distrobox`, run rootless containers with a newer Podman, or
+  reuse existing workflows that expect `podman`/`distrobox` CLI commands.
+
 Tested in CI on GitHub-hosted runners:
 
 | Runner | Architecture | Preinstalled Podman | AppImage Podman | Distrobox | AppArmor userns profile |
